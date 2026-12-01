@@ -213,6 +213,27 @@
     white-space:nowrap;font-weight:500;letter-spacing:.04em}
   .tips{margin:14px 4px 0;font-size:10px;color:var(--ink-soft);letter-spacing:.04em;line-height:1.9}
 
+  /* 回收站：已删除任务可恢复 */
+  .trash-panel{position:fixed;right:22px;top:88px;z-index:300;width:340px;max-height:70vh;
+    display:flex;flex-direction:column;background:rgba(255,255,255,.98);
+    border:1px solid rgba(255,255,255,.95);border-radius:var(--r-md);
+    box-shadow:var(--shadow-lg),var(--inset-hi);overflow:hidden}
+  .trash-head{display:flex;align-items:center;justify-content:space-between;
+    padding:12px 16px;border-bottom:1px solid var(--line);font-size:15px}
+  .trash-head button{border:0;background:transparent;cursor:pointer;font-size:16px;color:var(--ink-soft)}
+  .trash-list{flex:1;overflow:auto;padding:8px}
+  .trash-item{display:flex;align-items:center;gap:8px;padding:9px 10px;border-radius:var(--r-sm);
+    background:rgba(245,248,252,.9);margin-bottom:6px}
+  .trash-item .tn{flex:1;min-width:0;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .trash-item .td{font-size:10px;color:var(--ink-soft)}
+  .trash-item button{border:1px solid var(--pink);border-radius:999px;background:#fff;
+    color:var(--pink-deep);font-size:11px;padding:3px 10px;cursor:pointer}
+  .trash-foot{padding:10px 16px;border-top:1px solid var(--line);font-size:11px;color:var(--ink-soft)}
+  .trash-empty{padding:26px 12px;text-align:center;color:var(--ink-soft);font-size:12px}
+  #trashCount{display:none;margin-left:5px;background:var(--pink);color:#fff;border-radius:999px;
+    padding:1px 6px;font-size:10px}
+  #trashCount.show{display:inline-block}
+
   /* 轻提示：深色胶囊 */
   .toast{position:fixed;left:50%;bottom:28px;transform:translate(-50%,12px);background:rgba(74,74,90,.94);
     color:#fff;padding:10px 18px;border-radius:999px;font-size:12px;opacity:0;letter-spacing:.04em;
@@ -235,6 +256,7 @@
     <div class="actions">
       <span class="counter" id="counter">0 条任务</span>
       <button id="importBtn" class="btn" type="button" title="从备份 JSON 恢复任务">导入</button>
+      <button id="trashBtn" class="btn" type="button" title="查看并恢复已删除的任务">回收站<span id="trashCount"></span></button>
       <button id="exportJsonBtn" class="btn" type="button" title="把所有任务导出为 JSON 备份">备份</button>
       <button id="exportBtn" class="btn" type="button" title="导出可编辑 PPT">导出 PPT</button>
       <button id="addBtn" class="btn btn-primary" type="button">＋ 新增任务</button>
@@ -282,6 +304,14 @@
     点击卡片右上角 ✕ 会彻底删除该任务及其内容。所有数据仅保存在本机浏览器，不上传任何服务器。
   </p>
 </div>
+<div class="trash-panel" id="trashPanel" hidden>
+  <div class="trash-head">
+    <strong>回收站</strong>
+    <button id="trashClose" type="button" aria-label="关闭">✕</button>
+  </div>
+  <div class="trash-list" id="trashList"></div>
+  <div class="trash-foot" id="trashFoot"></div>
+</div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <!-- PptxGenJS 3.12.0 官方浏览器 bundle，本地化保证离线可用；全局变量 PptxGenJS -->
@@ -301,7 +331,7 @@
 
   // 卡片 CSS 尺寸 310×262（v1.7 放大后）；用于归一化坐标换算卡片中心，判定象限
   var CARD_W = 310, CARD_H = 262;
-  var DB_NAME = 'work_quadrant_board', STORE = 'kv', LS_KEY = 'work_quadrant_tasks_v1';
+  var DB_NAME = 'work_quadrant_board', STORE = 'kv', LS_KEY = 'work_quadrant_tasks_v1', TRASH_KEY = 'work_quadrant_trash_v1';
   var CN_FONT = 'Microsoft YaHei'; // PPT 中文用微软雅黑，PowerPoint 中原生可编辑
 
   var els = {
@@ -313,7 +343,13 @@
     exportBtn: document.getElementById('exportBtn'),
     exportJsonBtn: document.getElementById('exportJsonBtn'),
     importBtn: document.getElementById('importBtn'),
-    toast: document.getElementById('toast')
+    toast: document.getElementById('toast'),
+    trashBtn: document.getElementById('trashBtn'),
+    trashCount: document.getElementById('trashCount'),
+    trashPanel: document.getElementById('trashPanel'),
+    trashClose: document.getElementById('trashClose'),
+    trashList: document.getElementById('trashList'),
+    trashFoot: document.getElementById('trashFoot')
   };
   var state = { tasks: [] };
 
@@ -375,7 +411,10 @@
     toastTimer = setTimeout(function () { els.toast.classList.remove('show'); }, 2600);
   }
 
-  /* ---------- 存储层：IndexedDB 优先，localStorage 兜底 ---------- */
+  /* ---------- 存储层：双写双读，防丢失 ----------
+     IndexedDB 和 localStorage 各存一份，读取时取「时间戳更新」的那份。
+     这样浏览器清理其中一种存储、或某种存储不可用时，另一种仍能恢复任务。
+     数据结构：{ tasks: [...], ts: <毫秒时间戳> } */
   function openDb() {
     return new Promise(function (resolve, reject) {
       if (!('indexedDB' in window)) { reject(new Error('IndexedDB unavailable')); return; }
@@ -385,32 +424,57 @@
       req.onerror = function () { reject(req.error || new Error('IndexedDB open failed')); };
     });
   }
-  function readTasks() {
+  function readDb() {
     return openDb().then(function (db) {
       return new Promise(function (resolve, reject) {
         var req = db.transaction(STORE, 'readonly').objectStore(STORE).get('tasks');
-        req.onsuccess = function () { resolve(req.result || []); };
+        req.onsuccess = function () { resolve(req.result); };
         req.onerror = function () { reject(req.error); };
       });
-    }).catch(function () {
-      // 坑：隐私模式或个别 file:// 环境禁用 IndexedDB，回退 localStorage
-      try { return JSON.parse(localStorage.getItem(LS_KEY) || '[]'); } catch (e) { return []; }
+    });
+  }
+  function readLs() {
+    try {
+      var raw = localStorage.getItem(LS_KEY);
+      if (!raw) return null;
+      var obj = JSON.parse(raw);
+      // 兼容旧版：旧数据直接是数组
+      return Array.isArray(obj) ? { tasks: obj, ts: 0 } : obj;
+    } catch (e) { return null; }
+  }
+  function readTasks() {
+    // 两边都读，取时间戳更新的那份；任一失败不影响另一份
+    return Promise.all([
+      readDb().catch(function () { return null; }),
+      Promise.resolve(readLs())
+    ]).then(function (res) {
+      var dbRec = res[0], lsRec = res[1];
+      var dbArr = dbRec && (Array.isArray(dbRec) ? dbRec : dbRec.tasks);
+      var lsArr = lsRec && lsRec.tasks;
+      var dbTs = dbRec && !Array.isArray(dbRec) ? (dbRec.ts || 0) : 0;
+      var lsTs = lsRec ? (lsRec.ts || 0) : 0;
+      // 优先时间戳新的；兼容旧版数组数据
+      if (dbArr && (!lsArr || dbTs >= lsTs)) return dbArr;
+      if (lsArr) return lsArr;
+      return [];
     });
   }
   function writeTasks(tasks) {
+    var rec = { tasks: tasks, ts: Date.now() };
+    // 1) localStorage 先写（同步、最快落地）
+    try { localStorage.setItem(LS_KEY, JSON.stringify(rec)); }
+    catch (e) { console.warn('localStorage 写入失败', e); }
+    // 2) IndexedDB 再写（容量大，主力）
     return openDb().then(function (db) {
       return new Promise(function (resolve, reject) {
         var tx = db.transaction(STORE, 'readwrite');
-        tx.objectStore(STORE).put(tasks, 'tasks');
+        tx.objectStore(STORE).put(rec, 'tasks');
         tx.oncomplete = function () { resolve(); };
         tx.onerror = function () { reject(tx.error); };
       });
-    }).then(function () {
-      // 保证「删除彻底」：改用 IndexedDB 后清掉旧的 localStorage 副本
-      localStorage.removeItem(LS_KEY);
     }).catch(function () {
-      try { localStorage.setItem(LS_KEY, JSON.stringify(tasks)); }
-      catch (e) { console.warn('本地存储写入失败', e); }
+      // IndexedDB 失败不算致命：localStorage 已写入
+      console.warn('IndexedDB 写入失败，已保留 localStorage 副本');
     });
   }
   var saveTimer = null;
@@ -543,15 +607,63 @@
       card.querySelector('.pill-name').textContent = t.name || '未命名任务';
     });
   }
+  /* ---------- 回收站：删除的任务暂存，可恢复 ----------
+     用 localStorage 单独存，最多保留 50 条，避免无限增长。 */
+  function readTrash() {
+    try { var a = JSON.parse(localStorage.getItem(TRASH_KEY) || '[]'); return Array.isArray(a) ? a : []; }
+    catch (e) { return []; }
+  }
+  function writeTrash(list) {
+    try { localStorage.setItem(TRASH_KEY, JSON.stringify(list.slice(0, 50))); } catch (e) {}
+    updateTrashCount();
+  }
+  function updateTrashCount() {
+    var n = readTrash().length;
+    els.trashCount.textContent = n ? n : '';
+    els.trashCount.classList.toggle('show', n > 0);
+  }
+  function renderTrash() {
+    var list = readTrash();
+    els.trashList.innerHTML = '';
+    if (!list.length) {
+      els.trashList.innerHTML = '<div class="trash-empty">回收站是空的</div>';
+      els.trashFoot.textContent = '';
+      return;
+    }
+    list.forEach(function (item, idx) {
+      var row = document.createElement('div');
+      row.className = 'trash-item';
+      var name = document.createElement('span');
+      name.className = 'tn'; name.textContent = item.name || '未命名任务'; name.title = name.textContent;
+      var date = document.createElement('span');
+      date.className = 'td'; date.textContent = item.deletedAt ? item.deletedAt.slice(5,16).replace('T',' ') : '';
+      var btn = document.createElement('button');
+      btn.type = 'button'; btn.textContent = '恢复';
+      btn.addEventListener('click', function () {
+        state.tasks.push(item.task);
+        writeTasks(state.tasks);
+        var rest = readTrash(); rest.splice(idx, 1); writeTrash(rest);
+        renderAll(); renderTrash();
+        showToast('已恢复：' + (item.name || '未命名任务'));
+      });
+      row.appendChild(name); row.appendChild(date); row.appendChild(btn);
+      els.trashList.appendChild(row);
+    });
+    els.trashFoot.textContent = '共 ' + list.length + ' 条 · 仅保留最近 50 条';
+  }
+
   function bindDelete(card, t) {
     card.querySelector('.card-del').addEventListener('click', function () {
         var label = t.name || '未命名任务';
-      if (!window.confirm('确定删除「' + label + '」吗？该任务及其内容将从本地存储中彻底移除，不可恢复。')) return;
+      if (!window.confirm('确定删除「' + label + '」吗？可从右上角「回收站」恢复。')) return;
+      var trash = readTrash();
+      trash.unshift({ name: label, deletedAt: new Date().toISOString(), task: t });
+      writeTrash(trash);
       state.tasks = state.tasks.filter(function (x) { return x.id !== t.id; });
       card.remove();
       updateUI();
       writeTasks(state.tasks);
-      showToast('已彻底删除：' + label);
+      showToast('已删除：' + label + '（可在回收站恢复）');
     });
   }
   function buildCard(t) {
@@ -796,6 +908,11 @@
       state.tasks = Array.isArray(data) ? data.filter(function (t) { return t && t.id; }) : [];
       renderAll();
     });
+    updateTrashCount();
+    els.trashBtn.addEventListener('click', function () {
+      renderTrash(); els.trashPanel.hidden = !els.trashPanel.hidden;
+    });
+    els.trashClose.addEventListener('click', function () { els.trashPanel.hidden = true; });
     els.addBtn.addEventListener('click', addTask);
     els.exportBtn.addEventListener('click', exportPpt);
     els.exportJsonBtn.addEventListener('click', exportJson);
@@ -806,6 +923,16 @@
         if (t) applyPosition(card, t);
       });
       adjustBoardHeight();
+    });
+    // 关闭/刷新页面前强制落盘：300ms 防抖可能还没触发，避免最后几次编辑丢失
+    window.addEventListener('beforeunload', function () {
+      if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; writeTasks(state.tasks); }
+    });
+    // 页面隐藏时也保存（切换标签页/最小化场景）
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden' && saveTimer) {
+        clearTimeout(saveTimer); saveTimer = null; writeTasks(state.tasks);
+      }
     });
   }
   init();
