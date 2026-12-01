@@ -1,11 +1,17 @@
 @echo off
-REM Work Quadrant Task Board - One-click launcher
-REM Opens local index.html in default browser. No install, no internet, no Python/Node needed.
-REM Task data is stored locally in the browser (IndexedDB), private to each machine.
+REM Work Quadrant Task Board - One-click deployment
+REM 1) Create desktop shortcut  2) Open the board
+REM No Python, no Node, no internet required. Uses built-in PowerShell only.
+setlocal
 
 cd /d "%~dp0"
-start "" "index.html"
+
+echo Creating desktop shortcut...
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup-shortcut.ps1"
+
+echo Opening task board...
+start "" "%~dp0index.html"
 echo.
-echo Task board launched. Check your browser window.
-echo Data stays in this browser only - nothing is uploaded.
-timeout /t 3 >nul
+echo Done. Use the desktop shortcut next time.
+echo Data is stored locally in your browser only.
+timeout /t 4 >nul
