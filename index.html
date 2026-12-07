@@ -176,6 +176,11 @@
   .pill{display:none;align-items:center;gap:12px;height:100%;padding:0 22px;white-space:nowrap;user-select:none;
     touch-action:none;cursor:grab}
   .pill:active{cursor:grabbing}
+  .pill-del{flex:none;border:0;background:transparent;color:var(--ink-soft);cursor:pointer;
+    font-size:14px;line-height:1;width:22px;height:22px;border-radius:50%;opacity:0;
+    display:flex;align-items:center;justify-content:center;transition:opacity .15s,background .15s}
+  .task-card.collapsed:hover .pill-del{opacity:1}
+  .pill-del:hover{background:var(--pink-soft);color:var(--pink-deep)}
   .task-card.collapsed .pill{display:flex}
   .pill-dot{width:14px;height:14px;border-radius:50%;background:var(--accent-color);flex:none;
     box-shadow:0 0 0 5px var(--soft),0 2px 4px rgba(30,45,70,.18),inset 0 -2px 3px rgba(0,0,0,.12)}
@@ -213,23 +218,23 @@
     white-space:nowrap;font-weight:500;letter-spacing:.04em}
   .tips{margin:14px 4px 0;font-size:10px;color:var(--ink-soft);letter-spacing:.04em;line-height:1.9}
 
-  /* 回收站：已删除任务可恢复 */
-  .trash-panel{position:fixed;right:22px;top:88px;z-index:300;width:340px;max-height:70vh;
+  /* 回收站：顶栏按钮下的紧凑下拉，不占画面 */
+  .trash-panel{position:fixed;right:22px;top:64px;z-index:300;width:320px;max-height:60vh;
     display:flex;flex-direction:column;background:rgba(255,255,255,.98);
-    border:1px solid rgba(255,255,255,.95);border-radius:var(--r-md);
+    border:1px solid rgba(255,255,255,.95);border-radius:12px;
     box-shadow:var(--shadow-lg),var(--inset-hi);overflow:hidden}
   .trash-head{display:flex;align-items:center;justify-content:space-between;
-    padding:12px 16px;border-bottom:1px solid var(--line);font-size:15px}
-  .trash-head button{border:0;background:transparent;cursor:pointer;font-size:16px;color:var(--ink-soft)}
-  .trash-list{flex:1;overflow:auto;padding:8px}
-  .trash-item{display:flex;align-items:center;gap:8px;padding:9px 10px;border-radius:var(--r-sm);
-    background:rgba(245,248,252,.9);margin-bottom:6px}
-  .trash-item .tn{flex:1;min-width:0;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    padding:9px 13px;border-bottom:1px solid var(--line);font-size:13px}
+  .trash-head button{border:0;background:transparent;cursor:pointer;font-size:14px;color:var(--ink-soft)}
+  .trash-list{flex:1;overflow:auto;padding:6px}
+  .trash-item{display:flex;align-items:center;gap:7px;padding:7px 8px;border-radius:8px;
+    background:rgba(245,248,252,.9);margin-bottom:5px}
+  .trash-item .tn{flex:1;min-width:0;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .trash-item .td{font-size:10px;color:var(--ink-soft)}
   .trash-item button{border:1px solid var(--pink);border-radius:999px;background:#fff;
-    color:var(--pink-deep);font-size:11px;padding:3px 10px;cursor:pointer}
-  .trash-foot{padding:10px 16px;border-top:1px solid var(--line);font-size:11px;color:var(--ink-soft)}
-  .trash-empty{padding:26px 12px;text-align:center;color:var(--ink-soft);font-size:12px}
+    color:var(--pink-deep);font-size:11px;padding:2px 9px;cursor:pointer;white-space:nowrap}
+  .trash-foot{padding:8px 13px;border-top:1px solid var(--line);font-size:10px;color:var(--ink-soft)}
+  .trash-empty{padding:18px 10px;text-align:center;color:var(--ink-soft);font-size:12px}
   #trashCount{display:none;margin-left:5px;background:var(--pink);color:#fff;border-radius:999px;
     padding:1px 6px;font-size:10px}
   #trashCount.show{display:inline-block}
@@ -519,6 +524,7 @@
 
     // ---- 折叠药丸拖拽：跨象限移动，松手自动归位 ----
     pill.addEventListener('pointerdown', function (e) {
+      if (e.target.closest('.pill-del')) return; // 删除按钮不触发拖拽
       if ((e.pointerType === 'mouse' && e.button !== 0)) return;
       e.preventDefault();
       var startX = e.clientX, startY = e.clientY;
@@ -652,18 +658,28 @@
     els.trashFoot.textContent = '共 ' + list.length + ' 条 · 仅保留最近 50 条';
   }
 
+  /* 删除任务：展开态点卡片 ✕、折叠态点药丸 ✕ 都走这里。删除进回收站可恢复。 */
+  function deleteTask(card, t) {
+    var label = t.name || '未命名任务';
+    if (!window.confirm('确定删除「' + label + '」吗？可从回收站恢复。')) return;
+    var trash = readTrash();
+    trash.unshift({ name: label, deletedAt: new Date().toISOString(), task: t });
+    writeTrash(trash);
+    state.tasks = state.tasks.filter(function (x) { return x.id !== t.id; });
+    card.remove();
+    updateUI();
+    writeTasks(state.tasks);
+    showToast('已删除：' + label + '（可从回收站恢复）');
+  }
   function bindDelete(card, t) {
-    card.querySelector('.card-del').addEventListener('click', function () {
-        var label = t.name || '未命名任务';
-      if (!window.confirm('确定删除「' + label + '」吗？可从右上角「回收站」恢复。')) return;
-      var trash = readTrash();
-      trash.unshift({ name: label, deletedAt: new Date().toISOString(), task: t });
-      writeTrash(trash);
-      state.tasks = state.tasks.filter(function (x) { return x.id !== t.id; });
-      card.remove();
-      updateUI();
-      writeTasks(state.tasks);
-      showToast('已删除：' + label + '（可在回收站恢复）');
+    card.querySelector('.card-del').addEventListener('click', function (e) {
+      e.stopPropagation();
+      deleteTask(card, t);
+    });
+    var pillDel = card.querySelector('.pill-del');
+    if (pillDel) pillDel.addEventListener('click', function (e) {
+      e.stopPropagation(); // 避免触发展开
+      deleteTask(card, t);
     });
   }
   function buildCard(t) {
@@ -676,7 +692,7 @@
       '  <button class="card-fold" type="button" title="折叠为药丸">－</button>',
       '  <button class="card-del" type="button" title="彻底删除此任务">✕</button>',
       '</div>',
-      '<div class="pill" title="点击展开编辑"><span class="pill-dot"></span><span class="pill-name"></span></div>',
+      '<div class="pill" title="点击展开编辑"><span class="pill-dot"></span><span class="pill-name"></span><button class="pill-del" type="button" title="删除此任务">✕</button></div>',
       '<div class="card-body">',
       // 不设置 maxlength：用户要求「无限记录」，字段内容长度不做人为上限
       '  <input class="f-name" type="text" placeholder="任务名称" aria-label="任务名称">',
